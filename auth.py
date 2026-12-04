@@ -29,6 +29,7 @@ from dotenv import load_dotenv
 SEC = os.path.expanduser(os.environ.get("LINKEDIN_ADS_SECRETS_DIR", "~/.linkedin-ads"))
 load_dotenv(f"{SEC}/linkedin.env")
 os.makedirs(SEC, mode=0o700, exist_ok=True)
+os.chmod(SEC, 0o700)  # tighten a folder that already existed, too
 OUT = f"{SEC}/linkedin_token.json"
 REDIRECT = os.environ.get("LINKEDIN_REDIRECT_URI", "http://localhost:8765/callback")
 SCOPES = os.environ.get("LINKEDIN_SCOPES", "r_ads r_ads_reporting")
@@ -36,7 +37,8 @@ SIXTY_DAYS = 60 * 24 * 3600
 
 
 def save(tok: dict) -> None:
-    with open(OUT, "w") as fh:
+    fd = os.open(OUT, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # private from creation
+    with os.fdopen(fd, "w") as fh:
         json.dump(tok, fh)
     os.chmod(OUT, 0o600)
     days = int((tok["expires_at"] - time.time()) / 86400)
@@ -80,10 +82,20 @@ webbrowser.open(auth_url)
 captured = {}
 
 
+redirect = urllib.parse.urlparse(REDIRECT)
+if redirect.hostname not in ("localhost", "127.0.0.1"):
+    raise SystemExit("LINKEDIN_REDIRECT_URI must point at localhost.")
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-        captured.update({k: v[0] for k, v in qs.items()})
+        url = urllib.parse.urlparse(self.path)
+        qs = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+        if url.path != redirect.path or "state" not in qs:
+            self.send_response(404)  # ignore anything that isn't the sign-in redirect
+            self.end_headers()
+            return
+        captured.update(qs)
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b"Signed in. You can close this tab.")
@@ -92,10 +104,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-port = urllib.parse.urlparse(REDIRECT).port or 80
-http.server.HTTPServer(("localhost", port), Handler).handle_request()
+# Loopback only; keep serving until the real callback arrives (stray requests get a 404).
+server = http.server.HTTPServer(("127.0.0.1", redirect.port or 80), Handler)
+server.timeout = 300
+while not captured:
+    server.handle_request()
 if captured.get("state") != state or "code" not in captured:
-    raise SystemExit(f"auth failed: {captured}")
+    # Don't print the whole query: it can contain the authorization code.
+    raise SystemExit(f"auth failed: {captured.get('error', 'state mismatch or no code')}: "
+                     f"{captured.get('error_description', '')[:200]}")
 
 r = requests.post("https://www.linkedin.com/oauth/v2/accessToken", data={
     "grant_type": "authorization_code", "code": captured["code"], "client_id": CLIENT_ID,
