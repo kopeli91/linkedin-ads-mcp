@@ -12,10 +12,13 @@ Clone the repo, open Claude Code in the folder, and say:
 
 Budget a few days for LinkedIn to approve the app's API access. That wait is most of the setup time.
 
+Using the **Claude Desktop** app instead of Claude Code? Follow [CLAUDE_DESKTOP.md](CLAUDE_DESKTOP.md).
+
 ## What's in here
 
 | file | what it does |
 |---|---|
+| `CLAUDE_DESKTOP.md` | how to add the server to the Claude Desktop app |
 | `SETUP_PROMPT.md` | the full setup guide, written as a prompt you can give Claude |
 | `auth.py` | saves your access token (hidden input, or a browser sign-in) |
 | `server.py` | the MCP server (one file) |
