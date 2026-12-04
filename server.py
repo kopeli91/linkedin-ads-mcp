@@ -13,6 +13,7 @@ assembled by hand and passed to requests as a finished string.
 import datetime as dt
 import json
 import os
+import re
 import time
 from urllib.parse import quote
 
@@ -58,10 +59,12 @@ def _load_token() -> dict:
 
 
 def _save_token(tok: dict) -> None:
-    fd = os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # private from creation
+    # Temp file + atomic swap, so two sessions refreshing at once can't leave a half-written file.
+    tmp = f"{TOKEN_FILE}.{os.getpid()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # private from creation
     with os.fdopen(fd, "w") as fh:
         json.dump(tok, fh)
-    os.chmod(TOKEN_FILE, 0o600)
+    os.replace(tmp, TOKEN_FILE)
 
 
 def access_token() -> str:
@@ -121,7 +124,7 @@ def account_id(override: str = "") -> str:
 # input can't inject extra query parameters or path segments.
 def numeric_id(value, what: str) -> str:
     value = str(value).strip()
-    if not value.isdigit():
+    if not re.fullmatch(r"[0-9]+", value):
         raise LinkedInError(f"Invalid {what}: {value[:40]!r} (digits only)")
     return value
 

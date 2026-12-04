@@ -34,7 +34,7 @@ python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
 Alternative: a browser sign-in. Put LINKEDIN_CLIENT_ID and LINKEDIN_CLIENT_SECRET in ~/.linkedin-ads/linkedin.env (enter the secret with a hidden dialog or `read -s`, never by pasting it into chat), add http://localhost:8765/callback as a redirect URL on the app's Auth tab, and run `.venv/bin/python auth.py`. Use --paste if LinkedIn refuses the localhost redirect.
 
 ## Step 6: Config
-Create ~/.linkedin-ads/linkedin.env with `umask 077` set first, so it's private from the start (chmod 600 if it already exists). It holds no secret unless you use the browser sign-in:
+Create ~/.linkedin-ads/linkedin.env inside a `( umask 077; … )` block so it's private from the start (or run chmod 600 on it afterwards). It holds no secret unless you use the browser sign-in:
   LINKEDIN_AD_ACCOUNT_ID=<your ad account id>
   LINKEDIN_API_VERSION=202610   (YYYYMM. Each version is supported for about a year, so bump this when calls start failing with a version error.)
 

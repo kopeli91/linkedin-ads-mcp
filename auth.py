@@ -29,7 +29,10 @@ from dotenv import load_dotenv
 SEC = os.path.expanduser(os.environ.get("LINKEDIN_ADS_SECRETS_DIR", "~/.linkedin-ads"))
 load_dotenv(f"{SEC}/linkedin.env")
 os.makedirs(SEC, mode=0o700, exist_ok=True)
-os.chmod(SEC, 0o700)  # tighten a folder that already existed, too
+try:
+    os.chmod(SEC, 0o700)  # tighten a folder that already existed, too
+except PermissionError:
+    print(f"Warning: can't set {SEC} to 0700 (not your folder?). Make sure only you can read it.")
 OUT = f"{SEC}/linkedin_token.json"
 REDIRECT = os.environ.get("LINKEDIN_REDIRECT_URI", "http://localhost:8765/callback")
 SCOPES = os.environ.get("LINKEDIN_SCOPES", "r_ads r_ads_reporting")
@@ -37,10 +40,11 @@ SIXTY_DAYS = 60 * 24 * 3600
 
 
 def save(tok: dict) -> None:
-    fd = os.open(OUT, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # private from creation
+    tmp = f"{OUT}.{os.getpid()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # private from creation
     with os.fdopen(fd, "w") as fh:
         json.dump(tok, fh)
-    os.chmod(OUT, 0o600)
+    os.replace(tmp, OUT)  # atomic swap
     days = int((tok["expires_at"] - time.time()) / 86400)
     print(f"Token stored at {OUT} (about {days} days left; refresh token: "
           f"{'yes' if tok.get('refresh_token') else 'no'}).")
@@ -72,6 +76,10 @@ CLIENT_SECRET = os.environ.get("LINKEDIN_CLIENT_SECRET")
 if not (CLIENT_ID and CLIENT_SECRET):
     raise SystemExit("Set LINKEDIN_CLIENT_ID and LINKEDIN_CLIENT_SECRET in linkedin.env, or use --paste.")
 
+redirect = urllib.parse.urlparse(REDIRECT)
+if redirect.hostname not in ("localhost", "127.0.0.1"):
+    raise SystemExit("LINKEDIN_REDIRECT_URI must point at localhost.")
+
 state = secrets.token_urlsafe(16)
 auth_url = "https://www.linkedin.com/oauth/v2/authorization?" + urllib.parse.urlencode({
     "response_type": "code", "client_id": CLIENT_ID, "redirect_uri": REDIRECT,
@@ -82,17 +90,16 @@ webbrowser.open(auth_url)
 captured = {}
 
 
-redirect = urllib.parse.urlparse(REDIRECT)
-if redirect.hostname not in ("localhost", "127.0.0.1"):
-    raise SystemExit("LINKEDIN_REDIRECT_URI must point at localhost.")
-
-
 class Handler(http.server.BaseHTTPRequestHandler):
+    timeout = 10  # a client that connects and sends nothing can't block the loop
+
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
         qs = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
-        if url.path != redirect.path or "state" not in qs:
-            self.send_response(404)  # ignore anything that isn't the sign-in redirect
+        # Only the real redirect counts: right path AND the state this run generated.
+        # Anything else (a stray tab, a web page poking localhost) gets a 404 and is ignored.
+        if url.path != redirect.path or not secrets.compare_digest(qs.get("state", ""), state):
+            self.send_response(404)
             self.end_headers()
             return
         captured.update(qs)
@@ -106,10 +113,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 # Loopback only; keep serving until the real callback arrives (stray requests get a 404).
 server = http.server.HTTPServer(("127.0.0.1", redirect.port or 80), Handler)
-server.timeout = 300
-while not captured:
+server.timeout = 5
+deadline = time.time() + 300
+while not captured and time.time() < deadline:
     server.handle_request()
-if captured.get("state") != state or "code" not in captured:
+if not captured:
+    raise SystemExit("No sign-in redirect within 5 minutes. Run auth.py again.")
+if "code" not in captured:
     # Don't print the whole query: it can contain the authorization code.
     raise SystemExit(f"auth failed: {captured.get('error', 'state mismatch or no code')}: "
                      f"{captured.get('error_description', '')[:200]}")
